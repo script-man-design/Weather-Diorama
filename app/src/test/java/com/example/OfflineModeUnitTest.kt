@@ -69,7 +69,10 @@ class OfflineModeUnitTest {
     fun viewModel_requiresAdminbroAccessCodeToUnlockAndEnableOfflineMode() = runTest(testDispatcher) {
         assertEquals("adminbro", WeatherVisualizerViewModel.OFFLINE_ACCESS_CODE)
 
-        val viewModel = WeatherVisualizerViewModel()
+        val viewModel = WeatherVisualizerViewModel(
+            enableInitialLoad = false,
+            enableAlertPolling = false
+        )
 
         // Initially locked & disabled
         assertFalse(viewModel.uiState.value.isOfflineAccessUnlocked)
@@ -102,13 +105,14 @@ class OfflineModeUnitTest {
         assertTrue(offlineWeather!!.weatherSource.contains("Offline"))
 
         // While unlocked, toggling off works without re-entering code
-        viewModel.onOfflineModeControlClicked()
+        viewModel.setOfflineModeEnabled(false)
         assertFalse(viewModel.uiState.value.isOfflineModeEnabled)
         assertTrue(viewModel.uiState.value.isOfflineAccessUnlocked)
 
         // Re-enabling works directly while unlocked
-        viewModel.onOfflineModeControlClicked()
+        viewModel.setOfflineModeEnabled(true)
         assertTrue(viewModel.uiState.value.isOfflineModeEnabled)
+        advanceUntilIdle()
 
         // Locking resets unlock state & disables offline mode
         viewModel.lockOfflineMode()

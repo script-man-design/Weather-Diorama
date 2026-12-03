@@ -12,6 +12,8 @@ import com.example.data.model.WeatherInfo
 import com.example.data.repository.GeminiDioramaRepository
 import com.example.data.repository.WeatherRepository
 import com.example.util.AmbientSoundscapeEngine
+import com.example.util.AppUpdateCoordinator
+import com.example.util.AppUpdateUiState
 import com.example.util.SoundscapeProfile
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -61,13 +63,16 @@ data class WeatherScreenState(
     val isOfflineAccessUnlocked: Boolean = false,
     val isOfflineModeEnabled: Boolean = false,
     val isOfflineAccessDialogOpen: Boolean = false,
-    val offlineAccessError: String? = null
+    val offlineAccessError: String? = null,
+    val appUpdateState: AppUpdateUiState = AppUpdateUiState()
 )
 
 class WeatherVisualizerViewModel(
     private val weatherRepository: WeatherRepository = WeatherRepository(),
     private val geminiRepository: GeminiDioramaRepository = GeminiDioramaRepository(),
-    private val soundscapeEngine: AmbientSoundscapeEngine = AmbientSoundscapeEngine()
+    private val soundscapeEngine: AmbientSoundscapeEngine = AmbientSoundscapeEngine(),
+    enableInitialLoad: Boolean = true,
+    enableAlertPolling: Boolean = true
 ) : ViewModel() {
 
     private val initialCity = weatherRepository.defaultCities.first()
@@ -85,10 +90,16 @@ class WeatherVisualizerViewModel(
     private var imageGenJob: Job? = null
     private var searchJob: Job? = null
     private var alertPollingJob: Job? = null
+    private var weatherLoadJob: Job? = null
+    private var appUpdateCoordinator: AppUpdateCoordinator? = null
 
     init {
-        loadCityData(initialCity)
-        startRealtimeAlertPolling()
+        if (enableInitialLoad) {
+            loadCityData(initialCity)
+        }
+        if (enableAlertPolling) {
+            startRealtimeAlertPolling()
+        }
     }
 
     fun selectCity(city: CityLocation, triggerGeminiWorkflow: Boolean = false) {
@@ -195,7 +206,8 @@ class WeatherVisualizerViewModel(
         forceGeminiGeneration: Boolean = false,
         autoRetryAttempted: Boolean = false
     ) {
-        viewModelScope.launch {
+        weatherLoadJob?.cancel()
+        weatherLoadJob = viewModelScope.launch {
             _uiState.update { state ->
                 val presetDioramaState = if (!forceGeminiGeneration && city.defaultDrawableRes != null && state.activeDioramaBitmap == null) {
                     DioramaUiState.Success(
@@ -658,6 +670,124 @@ class WeatherVisualizerViewModel(
                     Log.d(TAG, "Background alert poll skipped: ${e.message}")
                 }
             }
+        }
+    }
+
+    fun attachUpdateCoordinator(coordinator: AppUpdateCoordinator) {
+        if (appUpdateCoordinator != null) return
+        appUpdateCoordinator = coordinator
+        val initialUpdateState = coordinator.buildInitialUiState()
+        _uiState.update { it.copy(appUpdateState = initialUpdateState) }
+        checkForAppUpdate(silent = true)
+    }
+
+    fun updateNotificationPermissionStatus(granted: Boolean) {
+        _uiState.update { state ->
+            state.copy(
+                appUpdateState = state.appUpdateState.copy(
+                    hasNotificationPermission = granted,
+                    statusMessage = if (granted) {
+                        "Update notifications enabled for this installed app."
+                    } else {
+                        "Notification permission denied. Enable notifications in system settings to receive new version alerts."
+                    }
+                )
+            )
+        }
+    }
+
+    fun setUpdateNotificationsEnabled(enabled: Boolean) {
+        val coordinator = appUpdateCoordinator
+        if (coordinator != null) {
+            val refreshed = coordinator.setUpdateNotificationsEnabled(enabled)
+            _uiState.update { state ->
+                state.copy(
+                    appUpdateState = state.appUpdateState.copy(
+                        updateNotificationsEnabled = refreshed.updateNotificationsEnabled,
+                        hasNotificationPermission = refreshed.hasNotificationPermission,
+                        statusMessage = if (enabled) {
+                            "You will be notified on this device when a new Weather Diorama version is released."
+                        } else {
+                            "New version notifications paused."
+                        }
+                    )
+                )
+            }
+        } else {
+            _uiState.update { state ->
+                state.copy(
+                    appUpdateState = state.appUpdateState.copy(
+                        updateNotificationsEnabled = enabled
+                    )
+                )
+            }
+        }
+    }
+
+    fun checkForAppUpdate(silent: Boolean = false) {
+        val coordinator = appUpdateCoordinator ?: return
+        val isOffline = _uiState.value.isOfflineModeEnabled
+        viewModelScope.launch {
+            _uiState.update { state ->
+                state.copy(
+                    appUpdateState = state.appUpdateState.copy(
+                        isCheckingForUpdate = true,
+                        statusMessage = if (silent) state.appUpdateState.statusMessage else "Checking for compatible app updates..."
+                    )
+                )
+            }
+            val result = coordinator.checkForUpdates(offlineMode = isOffline)
+            result.onSuccess { manifest ->
+                _uiState.update { state ->
+                    val current = state.appUpdateState
+                    state.copy(
+                        appUpdateState = current.copy(
+                            availableUpdate = manifest,
+                            isCheckingForUpdate = false,
+                            isBannerDismissed = false,
+                            lastCheckedMillis = System.currentTimeMillis(),
+                            statusMessage = when {
+                                manifest != null ->
+                                    "Update ready: v${manifest.versionCode} (${manifest.versionName})."
+                                silent -> current.statusMessage
+                                current.isFeedConfigured ->
+                                    "You are running the latest version (v${current.currentVersionCode})."
+                                else ->
+                                    "Running v${current.currentVersionCode} (${current.currentVersionName}). Set APP_UPDATE_FEED_URL in Secrets to auto-notify installed users of new APKs, or tap Get Latest APK."
+                            }
+                        )
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update { state ->
+                    state.copy(
+                        appUpdateState = state.appUpdateState.copy(
+                            isCheckingForUpdate = false,
+                            statusMessage = if (silent) {
+                                state.appUpdateState.statusMessage
+                            } else {
+                                err.message ?: "Unable to check for updates right now."
+                            }
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    fun dismissUpdateBanner() {
+        _uiState.update { state ->
+            state.copy(
+                appUpdateState = state.appUpdateState.copy(isBannerDismissed = true)
+            )
+        }
+    }
+
+    fun dismissUpgradeConfirmation() {
+        _uiState.update { state ->
+            state.copy(
+                appUpdateState = state.appUpdateState.copy(upgradedFromVersionCode = null)
+            )
         }
     }
 

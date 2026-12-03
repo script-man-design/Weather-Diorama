@@ -1,4 +1,7 @@
 <resources>
     <string name="app_name">Weather Diorama</string>
-    <string name="app_version">noclio_userdelta 2.0</string>
+    <string name="app_version">noclio_userdelta 3.0</string>
+    <string name="update_channel_name">App Version Updates</string>
+    <string name="update_channel_description">Notifies installed Weather Diorama users when a new version is available to install.</string>
+    <string name="update_install_action">Install Update</string>
 </resources>

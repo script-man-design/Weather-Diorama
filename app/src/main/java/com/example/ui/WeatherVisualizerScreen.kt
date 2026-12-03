@@ -1,6 +1,8 @@
 package com.example.ui
 
+import android.Manifest
 import android.graphics.BitmapFactory
+import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -47,6 +49,8 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.repository.WeatherRepository
 import com.example.ui.components.AmbientSoundscapeCard
+import com.example.ui.components.AppUpdateBanner
+import com.example.ui.components.AppUpdateManagementCard
 import com.example.ui.components.DailyForecastList
 import com.example.ui.components.DioramaBackground
 import com.example.ui.components.DioramaParticleOverlay
@@ -65,6 +69,7 @@ import com.example.ui.components.SolarCountdownClock
 import com.example.ui.components.TemperatureTrendChart
 import com.example.ui.components.WeatherDetailsGrid
 import com.example.ui.components.WeatherSectionShimmerSkeleton
+import com.example.util.AppUpdateCoordinator
 import com.example.util.DioramaTextureHelper
 import com.example.util.LocationHelper
 import com.example.util.LocationManager
@@ -89,6 +94,19 @@ fun WeatherVisualizerScreen(
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
     val locationManager = remember(context) { LocationManager(context) }
+    val appUpdateCoordinator = remember(context) { AppUpdateCoordinator(context) }
+
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        viewModel.updateNotificationPermissionStatus(granted)
+        if (granted) {
+            viewModel.setUpdateNotificationsEnabled(true)
+            viewModel.checkForAppUpdate(silent = false)
+        } else {
+            viewModel.setUpdateNotificationsEnabled(false)
+        }
+    }
 
     val resolveAndFetchGps: () -> Unit = {
         coroutineScope.launch {
@@ -122,6 +140,7 @@ fun WeatherVisualizerScreen(
 
     LaunchedEffect(Unit) {
         viewModel.updateLocationPermissionStatus(LocationHelper.hasLocationPermission(context))
+        viewModel.attachUpdateCoordinator(appUpdateCoordinator)
     }
 
     val topInset = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
@@ -231,6 +250,16 @@ fun WeatherVisualizerScreen(
                     visible = state.isOfflineModeEnabled,
                     onGoOnline = { viewModel.setOfflineModeEnabled(false) },
                     onLockAccess = { viewModel.lockOfflineMode() }
+                )
+
+                // Installed-App Update Notification & In-Place Upgrade Banners
+                AppUpdateBanner(
+                    state = state.appUpdateState,
+                    onInstallUpdate = { customUrl ->
+                        AppUpdateCoordinator.openInstallDestination(context, customUrl)
+                    },
+                    onDismissUpdateBanner = { viewModel.dismissUpdateBanner() },
+                    onDismissUpgradeNotice = { viewModel.dismissUpgradeConfirmation() }
                 )
 
                 // Real-time OpenWeatherMap Severe Weather Alert Notification Banner
@@ -557,9 +586,28 @@ fun WeatherVisualizerScreen(
                     }
                 }
 
+                // Installed App Update Notifications & In-Place Upgrade Card
+                AppUpdateManagementCard(
+                    state = state.appUpdateState,
+                    onToggleUpdateNotifications = { enabled ->
+                        if (enabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !appUpdateCoordinator.hasNotificationPermission()) {
+                            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        } else {
+                            viewModel.setUpdateNotificationsEnabled(enabled)
+                        }
+                    },
+                    onCheckForUpdate = { viewModel.checkForAppUpdate(silent = false) },
+                    onOpenStoreListing = {
+                        AppUpdateCoordinator.openInstallDestination(
+                            context = context,
+                            customUpdateUrl = state.appUpdateState.availableUpdate?.updateUrl
+                        )
+                    }
+                )
+
                 // App Version Footer
                 Text(
-                    text = "Weather Diorama • noclio_userdelta 2.0",
+                    text = "Weather Diorama • ${BuildConfig.VERSION_NAME}",
                     color = TextTertiary,
                     fontSize = 11.sp,
                     modifier = Modifier
